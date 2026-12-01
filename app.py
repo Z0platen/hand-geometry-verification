@@ -287,81 +287,163 @@ class Launcher:
         self.status = tk.StringVar(value="Ready.")
         self.pending_enrollment = None
         self.results_window = None
+        self.more_window = None
+        self.add_window = None
+        self.more_controls = []
+        self.add_controls = []
+        self.more_requirements = {}
+        self.home_controls = {}
         window.title("Hand Verification")
-        window.minsize(540, 460)
-        window.geometry("680x490")
+        window.minsize(540, 380)
+        window.geometry("620x400")
         window.protocol("WM_DELETE_WINDOW", self.close)
 
         body = ttk.Frame(window, padding=24)
         body.pack(fill="both", expand=True)
         ttk.Label(body, text="Hand Verification", font=("Segoe UI", 20, "bold")).pack(anchor="w")
-        ttk.Label(body, text="Combines hand shape and palm texture in one check.").pack(anchor="w", pady=(4, 16))
-        self.tabs = ttk.Notebook(body)
-        self.tabs.pack(fill="both", expand=True)
-        self.verify_tab = self.add_tab("Verify")
-        self.enroll_tab = self.add_tab("Enroll")
-        experiment = self.add_tab("Experiments")
-
-        self.add_profile_picker(self.verify_tab)
-        ttk.Label(self.verify_tab, textvariable=self.summary, wraplength=450).grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(10, 0),
-        )
-        actions = ttk.Frame(self.verify_tab)
-        actions.grid(row=2, column=0, columnspan=2, sticky="w", pady=(16, 0))
-        self.add_button(actions, "Start camera", self.live).pack(side="left", padx=(0, 10))
-        self.add_button(actions, "Choose photo", self.photo).pack(side="left")
-        self.add_button(self.verify_tab, "Update selected profile", lambda: self.handle(self.prepare_update)).grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(10, 0),
-        )
-
-        self.add_entry(self.enroll_tab, "New user ID", self.new_user, row=0)
-        ttk.Label(
-            self.enroll_tab, text="Register your own hand with 10 reference photos. The recognition model is already trained on 11K Hands.",
-            wraplength=450,
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
-        self.add_button(self.enroll_tab, "Enroll hand", self.enroll).grid(
-            row=2, column=0, columnspan=2, sticky="w", pady=(16, 0),
-        )
-
-        self.add_profile_picker(experiment)
-        self.add_entry(experiment, "Actual person ID", self.actual, row=1)
-        self.add_entry(experiment, "Condition", self.condition, row=2)
-        self.add_entry(experiment, "Measured distance (cm, optional)", self.distance, row=3)
-        self.add_entry(experiment, "Digital input scale", self.scale, row=4)
-        self.add_entry(experiment, "Camera index", self.camera, row=5)
-        actions = ttk.Frame(experiment)
-        actions.grid(row=6, column=1, sticky="w", pady=(14, 0))
-        self.add_button(actions, "Run experiment", self.experiment).pack(side="left")
-        ttk.Button(actions, text="View results", command=self.show_results).pack(side="left", padx=(8, 0))
-
-        ttk.Label(body, textvariable=self.status, wraplength=450).pack(anchor="w", pady=(12, 0))
+        ttk.Label(body, text="Combines hand shape and palm texture in one check.").pack(anchor="w", pady=(4, 18))
+        picker_row = ttk.Frame(body)
+        picker_row.pack(fill="x")
+        ttk.Label(picker_row, text="Profile").pack(side="left", padx=(0, 12))
+        self.picker = ttk.Combobox(picker_row, textvariable=self.selected, state="readonly")
+        self.picker.pack(side="left", fill="x", expand=True)
+        self.picker.bind("<<ComboboxSelected>>", lambda _event: self.update_summary())
+        self.profile_pickers.append(self.picker)
+        ttk.Label(body, textvariable=self.summary, wraplength=520).pack(anchor="w", pady=(14, 12))
+        actions = ttk.Frame(body)
+        actions.pack(anchor="w")
+        self.home_controls["start"] = self.add_button(actions, "Start camera", self.live)
+        self.home_controls["start"].pack(side="left", padx=(0, 10))
+        self.home_controls["add"] = self.add_button(actions, "Add person", self.open_add_person)
+        self.home_controls["add"].pack(side="left", padx=(0, 10))
+        self.home_controls["more"] = self.add_button(actions, "More…", self.open_more)
+        self.home_controls["more"].pack(side="left")
+        ttk.Label(body, textvariable=self.status, wraplength=520).pack(anchor="w", side="bottom", pady=(12, 0))
         self.refresh()
         window.after(250, self.poll)
 
-    def add_tab(self, title):
-        tab = ttk.Frame(self.tabs, padding=16)
-        tab.columnconfigure(1, weight=1)
-        self.tabs.add(tab, text=title)
-        return tab
-
-    def add_profile_picker(self, tab):
-        ttk.Label(tab, text="Profile").grid(row=0, column=0, sticky="w", padx=(0, 12))
-        picker = ttk.Combobox(tab, textvariable=self.selected, state="readonly")
-        picker.grid(row=0, column=1, sticky="ew")
-        picker.bind("<<ComboboxSelected>>", lambda _event: self.update_summary())
-        self.profile_pickers.append(picker)
-
-    def add_entry(self, tab, label, variable, *, row):
-        spacing = (8, 0) if row else 0
-        ttk.Label(tab, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=spacing)
-        entry = ttk.Entry(tab, textvariable=variable)
-        entry.grid(row=row, column=1, sticky="ew", pady=spacing)
-        self.busy_controls.append(entry)
-
-    def add_button(self, parent, label, callback):
-        button = ttk.Button(parent, text=label, command=callback)
+    def add_button(self, parent, label, callback, *, group="home", requires=None):
+        button = ttk.Button(parent, text=label, command=lambda: self.handle(callback))
         self.busy_controls.append(button)
+        if group == "more":
+            self.more_controls.append(button)
+            self.more_requirements[button] = requires
+        elif group == "add":
+            self.add_controls.append(button)
         return button
+
+    def add_entry(self, parent, label, variable, *, row, group="more"):
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=(8, 0))
+        entry = ttk.Entry(parent, textvariable=variable)
+        entry.grid(row=row, column=1, sticky="ew", pady=(8, 0))
+        self.busy_controls.append(entry)
+        (self.add_controls if group == "add" else self.more_controls).append(entry)
+        return entry
+
+    def _dialog(self, current, title, *, width=460, height=360):
+        if current is not None:
+            try:
+                if current.winfo_exists():
+                    current.deiconify()
+                    current.lift()
+                    return current
+            except tk.TclError:
+                pass
+        dialog = tk.Toplevel(self.window)
+        dialog.title(title)
+        dialog.transient(self.window)
+        dialog.minsize(420, 300)
+        dialog.geometry(f"{width}x{height}+0+0")
+        self.window.update_idletasks()
+        dialog.update_idletasks()
+        screen_width = dialog.winfo_screenwidth()
+        screen_height = dialog.winfo_screenheight()
+        # Tk geometry sizes describe the client area, while the window manager
+        # places and clips the decorated outer frame. Estimate symmetric frame
+        # margins from the client offset at +0+0 (conservative for bottom/right).
+        inset_x = max(0, dialog.winfo_rootx() - dialog.winfo_x())
+        inset_y = max(0, dialog.winfo_rooty() - dialog.winfo_y())
+        client_x = self.window.winfo_rootx() + (self.window.winfo_width() - dialog.winfo_width()) // 2
+        client_y = self.window.winfo_rooty() + (self.window.winfo_height() - dialog.winfo_height()) // 2
+        x = client_x - inset_x
+        y = client_y - inset_y
+        outer_width = dialog.winfo_width() + 2 * inset_x
+        outer_height = dialog.winfo_height() + 2 * inset_y
+        x = max(0, min(x, max(0, screen_width - outer_width)))
+        y = max(0, min(y, max(0, screen_height - outer_height)))
+        dialog.geometry(f"+{x}+{y}")
+        return dialog
+
+    def open_add_person(self, *, reset_id=True):
+        self.add_window = self._dialog(self.add_window, "Add person", width=430, height=200)
+        if getattr(self, "add_content", None) is not None and self.add_content.winfo_exists():
+            return
+        if reset_id:
+            self.new_user.set("")
+        frame = ttk.Frame(self.add_window, padding=18)
+        frame.pack(fill="both", expand=True)
+        self.add_content = frame
+        frame.columnconfigure(1, weight=1)
+        self.add_entry(frame, "Person ID", self.new_user, row=0, group="add")
+        ttk.Label(frame, text="The new enrollment is saved as a separate session.", wraplength=380).grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(12, 10),
+        )
+        self.add_button(frame, "Enroll hand", self.enroll, group="add").grid(
+            row=2, column=1, sticky="e",
+        )
+        self.add_window.protocol("WM_DELETE_WINDOW", self.close_add)
+        self._update_control_states()
+
+    def close_add(self):
+        if self.add_window is not None:
+            self.add_window.destroy()
+        self.add_window = None
+        self.add_content = None
+        self.add_controls = []
+
+    def open_more(self):
+        self.more_window = self._dialog(self.more_window, "More options", width=560, height=540)
+        self.more_window.minsize(520, 480)
+        if getattr(self, "more_content", None) is not None and self.more_content.winfo_exists():
+            return
+        frame = ttk.Frame(self.more_window, padding=18)
+        frame.pack(fill="both", expand=True)
+        self.more_content = frame
+        frame.columnconfigure(1, weight=1)
+        self.add_entry(frame, "Camera index", self.camera, row=0)
+        ttk.Label(frame, text="Actions").grid(row=1, column=0, sticky="w", pady=(14, 0))
+        action_row = ttk.Frame(frame)
+        action_row.grid(row=1, column=1, sticky="w", pady=(14, 0))
+        self.add_button(action_row, "Choose photo", self.photo, group="more", requires="ready").pack(side="left", padx=(0, 8))
+        self.add_button(action_row, "Update enrollment", self.prepare_update, group="more", requires="selected").pack(side="left")
+        ttk.Separator(frame).grid(row=2, column=0, columnspan=2, sticky="ew", pady=14)
+        ttk.Label(frame, text="Experiments").grid(row=3, column=0, sticky="w")
+        row = 3
+        for label, variable in (("Actual person ID", self.actual), ("Condition", self.condition),
+                                ("Measured distance (cm, optional)", self.distance), ("Input scale", self.scale)):
+            row += 1
+            self.add_entry(frame, label, variable, row=row)
+        row += 1
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=row, column=1, sticky="w", pady=(12, 0))
+        self.add_button(buttons, "Run experiment", self.experiment, group="more", requires="ready").pack(side="left", padx=(0, 8))
+        self.add_button(buttons, "View results", self.show_results, group="more").pack(side="left")
+        row += 1
+        self.calibration = tk.StringVar()
+        ttk.Label(frame, textvariable=self.calibration, wraplength=500).grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(14, 0),
+        )
+        self.more_window.protocol("WM_DELETE_WINDOW", self.close_more)
+        self.update_summary()
+        self._update_control_states()
+
+    def close_more(self):
+        if self.more_window is not None:
+            self.more_window.destroy()
+        self.more_window = None
+        self.more_content = None
+        self.more_controls = []
+        self.more_requirements = {}
 
     def refresh(self):
         try:
@@ -372,49 +454,63 @@ class Launcher:
         for picker in self.profile_pickers:
             picker["values"] = tuple(self.profiles)
         if self.selected.get() not in self.profiles:
-            self.selected.set("")
+            self.selected.set(next(iter(self.profiles)) if len(self.profiles) == 1 else "")
         self.update_summary()
 
     def update_summary(self):
         profile = self.profiles.get(self.selected.get())
         if profile is None:
-            message = "Choose the profile you want to verify." if self.profiles else "Enroll a hand to create your first profile."
+            message = "Add a person to create your first profile." if not self.profiles else "Choose a profile to continue."
+        elif profile.palm_model_path is None:
+            message = "This profile needs an enrollment update. Choose More → Update enrollment."
         else:
-            if profile.palm_weight is not None and profile.geometry_weight is not None:
-                calibration_label = {
-                    "current": "current calibration",
-                    "different": "different saved calibration; re-enroll to use current defaults",
-                }.get(profile.calibration_status, "unknown calibration")
-                weighting = (
-                    f"Saved fusion: {profile.palm_weight:.0%} palm / "
-                    f"{profile.geometry_weight:.0%} geometry; {calibration_label}."
-                )
-            else:
-                weighting = "Saved calibration: unknown."
-            if profile.palm_model_path is None:
-                message = f"{weighting} Update this profile under Enroll to collect paired samples."
-            else:
-                message = f"{weighting} Show your open right hand in the camera for live verification."
+            message = "Ready. Show your open right hand to the camera."
         self.summary.set(message)
+        self._update_control_states()
+        if hasattr(self, "calibration"):
+            if profile is None:
+                self.calibration.set("Select a profile to view its saved calibration details.")
+            else:
+                weights = "Calibration metadata: unknown."
+                if profile.palm_weight is not None and profile.geometry_weight is not None:
+                    label = {"current": "matches defaults", "different": "differs from defaults"}.get(
+                        profile.calibration_status, "status unknown",
+                    )
+                    weights = f"Saved fusion: {profile.palm_weight:.0%} palm / {profile.geometry_weight:.0%} geometry; {label}."
+                self.calibration.set(weights)
 
     def prepare_update(self):
         user_id = self.selected_user()
         self.new_user.set(user_id)
-        self.tabs.select(self.enroll_tab)
+        self.open_add_person(reset_id=False)
 
     def selected_user(self, *, require_enrollment=False):
         profile = self.profiles.get(self.selected.get())
         if profile is None:
             raise ValueError("Choose a profile. If you have none, enroll a hand first.")
         if require_enrollment and profile.palm_model_path is None:
-            raise ValueError("Update this profile under Enroll before using this action.")
+            raise ValueError("Update this profile under More → Update enrollment before using this action.")
         return profile.user_id
 
     def set_busy(self, busy):
-        for widget in self.busy_controls:
-            widget.configure(state="disabled" if busy else "normal")
+        self.is_busy = busy
+        self._update_control_states()
+
+    def _update_control_states(self):
+        busy = getattr(self, "is_busy", False)
+        has_selection = self.selected.get() in self.profiles
+        profile = self.profiles.get(self.selected.get())
+        ready = bool(profile and profile.palm_model_path is not None)
         for picker in self.profile_pickers:
-            picker.configure(state="disabled" if busy else "readonly")
+            picker.configure(state="disabled" if busy or not self.profiles else "readonly")
+        for key, widget in self.home_controls.items():
+            widget.configure(state="disabled" if busy or (key == "start" and not ready) else "normal")
+        for widget in self.more_controls:
+            requirement = self.more_requirements.get(widget)
+            available = requirement is None or (requirement == "selected" and has_selection) or (requirement == "ready" and ready)
+            widget.configure(state="normal" if available and not busy else "disabled")
+        for widget in self.add_controls:
+            widget.configure(state="disabled" if busy else "normal")
 
     def launch(self, action, label, user_id, **options):
         command = build_command(action, user_id, camera=self.camera.get(), **options)
@@ -436,10 +532,10 @@ class Launcher:
             previous = self.profiles.get(user_id)
             self.launch("enroll", "Enrollment", user_id)
             self.pending_enrollment = (user_id, previous.palm_model_path if previous else None)
-        self.handle(start)
+        start()
 
     def live(self):
-        self.handle(lambda: self.launch("live", "Webcam verification", self.selected_user()))
+        self.handle(lambda: self.launch("live", "Webcam verification", self.selected_user(require_enrollment=True)))
 
     def photo(self):
         def choose():
@@ -486,8 +582,8 @@ class Launcher:
                     if profile and profile.palm_model_path and profile.palm_model_path != previous_path:
                         self.selected.set(user_id)
                         self.update_summary()
-                        self.tabs.select(self.verify_tab)
                         self.status.set(f"Enrollment saved for {user_id}.")
+                        self.close_add()
                     else:
                         self.status.set("Enrollment closed before saving a new profile.")
             else:

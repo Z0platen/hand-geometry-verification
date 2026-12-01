@@ -2,6 +2,12 @@
 
 A Biometrics course project at Sapienza University of Rome. The application verifies a claimed identity using the geometry and central-palm texture of an open right hand in one combined comparison.
 
+## Latest changes
+
+- The home screen is a simple one-page menu with **Start camera**, **Add person**, and **More**. Camera and enrollment views use larger, simpler layouts, with details available using **D**.
+- Profile updates explicitly identify legacy profiles, select a sole available profile automatically, and recover cleanly from profile dialogs. Saving a sample now gives a clear confirmation.
+- Live decisions are stabilized for display after three usable samples spanning 250 ms; changing to the opposite verdict requires 300 ms. Invalid or contrary evidence clears the displayed verdict immediately. This affects display only: raw trials and scores remain unchanged, and screenshots record display-decision metadata.
+
 ## Combined hand enrollment and verification
 
 The desktop application uses one enrollment and one verification workflow. Each of 10 manually captured images supplies both finger-to-palm ratios and an aligned palmprint descriptor. The verification screen displays a single combined ACCEPT / REJECT result.
@@ -16,7 +22,7 @@ Use `start.cmd` for the desktop menu, or use CMD:
 
 The first run collects the user's hand samples. Press **Space** or click **Save sample** to save each usable image, remove the hand, and show it again. The progress bar counts saved samples. Later runs use the latest completed `captures/USER/SESSION/palm_model.json`. `--reenroll` creates a fresh session. **S** saves the displayed comparison and its results. **Q / Esc** closes the window.
 
-Four subtle corner guides show the exact source region used for palm analysis. The main view displays a contrast-enhanced palm detail image and a current readiness message. Press **D** to show the raw crop, Gabor responses, and acquisition measurements. Contrast enhancement in this preview is a display operation. The recognizer uses its calibrated feature pipeline.
+The main view shows the camera image, a current readiness message, and the combined verdict when ready. Press **D** to show palm-region corner guides, the raw palm crop, Gabor responses, and acquisition measurements. These preview controls only change the display. The recognizer uses its calibrated feature pipeline.
 
 Palm samples are stored as lossless PNG images with their measurements. The palm crop is normalized to 128 × 128 pixels and described using six Gabor orientations over an 8 × 8 grid, producing 384 normalized texture features. The source crop must span at least 64 pixels and have grayscale standard deviation at least 3. Sharpness is recorded for analysis. This descriptor measures local line and texture responses.
 
@@ -92,6 +98,8 @@ Reproduce the sweep and the identity-disjoint diagnostic with the saved hash-bou
 The optimizer writes the selected model, sanitized public reference, search table, summary, and comparison chart under `outputs/palm_tuned/`. The transfer evaluator uses a separate identity-disjoint split for a frozen diagnostic; it does not select or activate a model.
 
 Live capture requests 1280 × 720 pixels by default, and the preview shows the actual input dimensions returned by the camera. `--camera-width` and `--camera-height` can request another supported mode. If the palm crop is too small, the preview guides the user to move closer while keeping the full hand visible. Personal registration stores reference samples for a user of the trained recognizer.
+
+Live combined verification shows **Hold steady** until at least three consecutive usable decisions span 250 ms. A contrary decision immediately hides the previous verdict; confirming the opposite verdict requires three samples spanning 300 ms. Hand loss, unusable geometry or palm input, multiple hands, removal gates, profile changes, or a gap over 500 ms discard prior evidence. Evidence is limited to the latest 1.5 seconds. This display-only delay reduces rapid ACCEPT/REJECT changes; it does not change features, distances, thresholds, or establish better recognition accuracy. **T** still logs the instantaneous comparison. **S** saves those raw scores with separate `display_decision` metadata matching the displayed stabilized verdict or pending state. Photograph comparison remains instantaneous.
 
 ## Distance and resolution study
 
@@ -182,19 +190,13 @@ Double-click **start.cmd**, or run it from the repository folder:
 start.cmd
 ```
 
-The menu has three compact tabs. Under **Enroll**, enter a user ID and choose **Enroll hand** to capture the paired geometry and palm samples. Under **Verify**, select a profile and use **Start camera** or **Choose photo**. Its summary shows the saved palm/geometry fusion weights and whether its matcher calibration matches the bundled default; incomplete metadata is shown as unknown. Profiles retain the calibration saved at enrollment, so use **Update selected profile**, then choose **Enroll hand**, to create a new session for that same ID using current defaults. Enrollment starts only when you choose **Enroll hand**. The camera shows a live combined result. Close the active window with **Q** or **Esc** to return. Profiles refresh automatically when an action finishes.
+The home screen has a profile picker, a short readiness message, **Start camera**, **Add person**, and **More…**. When there is one saved profile it is selected automatically; when there are several, choose the person you want to verify. A profile from the original geometry workflow shows that it needs an enrollment update, and **Start camera** stays unavailable until you explicitly update it.
 
-Under **Experiments**, select a profile, enter the **Actual person ID**, and choose **Run experiment**. Use the selected profile's ID for genuine attempts or a volunteer's ID for impostor attempts. The tab also holds the condition, measured distance, digital input scale, and camera index. Press **T** in the camera window to record each attempt. The panel identifies which field needs attention if a required value is missing or invalid. Choose **View results** to review saved attempts without selecting a profile; **Refresh** reads the metadata again and works while a capture session is open. The compact table groups each model, condition, distance, and input scale separately. FMR is false accepts divided by valid impostor comparisons; FNMR is false rejects divided by valid genuine comparisons. Acquisition failures are excluded from both rates, shown separately, and remain in attempt totals. The selected-group details include run and profile IDs, the full model hash, genuine/impostor totals, comparisons, coverage, and thresholds. **Save HTML…** writes the displayed report to a chosen path, initially `outputs/reports/`, without opening a browser.
+Choose **Add person**, enter a short ID containing letters, numbers, underscores, or hyphens, then choose **Enroll hand** to launch the camera. Enrollment collects 10 usable reference photos and saves a separate session, preserving earlier sessions. Close the camera with **Q** or **Esc**. A completed enrollment selects that profile on the home screen; an interrupted enrollment is not marked complete.
 
-To compile and save an HTML report from CMD:
+**More…** contains the shared camera index, **Choose photo**, **Update enrollment**, experiment fields and actions, results, and saved calibration details. Choose **Update enrollment** to prefill the selected ID in the Add person dialog, then explicitly choose **Enroll hand**. Experiment fields include the actual person ID, condition, measured distance, and input scale. Press **T** in the camera window to record each attempt. Use the selected profile's ID for genuine attempts or a volunteer's ID for impostor attempts. **View results** works without selecting a profile; it reviews saved attempts and supports **Save HTML…**. FMR is false accepts divided by valid impostor comparisons; FNMR is false rejects divided by valid genuine comparisons. Acquisition failures are shown separately and remain in attempt totals.
 
-```cmd
-.venv\Scripts\python.exe palm_reports.py --root outputs\palm_trials
-```
-
-Without another option, the CLI chooses a unique HTML filename in `outputs/reports/`. To use a fixed path, run `.venv\Scripts\python.exe palm_reports.py --root outputs\palm_trials --output outputs\reports\summary.html`.
-
-The combined workflow uses the included aggregate reference `configs/palm_reference.json`. The Python environment and Hand Landmarker setup above are required. Profiles created with the original geometry workflow collect a fresh paired enrollment when upgraded through the camera. Live verification prepares the saved model and palm projection once per camera session, rebuilding them after a new enrollment completes; frames reuse those settings without changing saved thresholds or scores. Live camera display starts mirrored; press **M** to toggle it. **F** toggles the display-only hand-focused viewport, which starts on and falls back to full view unless the current frame has one complete in-frame hand; any available palm guides must also fit safely. Zooming the display does not increase the palm crop's native pixels or relax its configured 64-pixel quality gate. Analysis, scoring, and enrollment continue to use the full original camera frame; photo verification is always full-view and unmirrored. The camera overlay reports current hand presence, with distinct live prompts for no hand and tracked but unusable frames. Prompts guide whole-hand framing, the configured minimum palm crop, and even lighting.
+All camera actions use the camera index in **More…**. The camera or photo window closes with **Q** or **Esc** to return. The launcher refreshes profiles when an action finishes. The bundled aggregate reference is `configs/palm_reference.json`; Python dependencies and the Hand Landmarker setup above are required.
 
 ## Save a screenshot and decision
 

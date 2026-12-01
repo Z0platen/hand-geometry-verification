@@ -18,12 +18,14 @@ class PalmPreviewTests(unittest.TestCase):
             "corners": np.array([[2, 1], [9, 1], [9, 8], [2, 8]], dtype=float),
         }
 
-    def render(self, scores=None, show_details=False, *, mirror=False, image_input=False, hands=None, geometry=None):
+    def render(self, scores=None, show_details=False, *, mirror=False, image_input=False, hands=None,
+               geometry=None, display_decision=None):
         return render_preview(
             self.frame, [] if hands is None else hands,
             {"status": "no_hand"} if geometry is None else geometry, self.palm, scores,
             "sample-user", "verifying", 0, 0, "Show your right palm.",
             show_details=show_details, mirror=mirror, image_input=image_input,
+            display_decision=display_decision,
         )
 
     @staticmethod
@@ -50,7 +52,8 @@ class PalmPreviewTests(unittest.TestCase):
         before = {key: self.palm[key].copy() for key in ("roi", "lines", "corners")}
         simple = self.render()
         technical = self.render(show_details=True)
-        np.testing.assert_array_equal(simple[70:476, 20:630], technical[70:476, 20:630])
+        self.assertFalse(np.array_equal(simple[70:500, 20:980], technical[70:476, 20:630]))
+        self.assertEqual(simple.shape, (730, 1000, 3))
         self.assertFalse(np.array_equal(simple[70:515, 650:980], technical[70:515, 650:980]))
         for key, value in before.items():
             np.testing.assert_array_equal(self.palm[key], value)
@@ -84,9 +87,9 @@ class PalmPreviewTests(unittest.TestCase):
                 frame, hands, {"status": "ok"}, {**self.palm, "corners": corners}, None,
                 "sample-user", "verifying", 0, 0, "Ready", mirror=True,
             )
-        factor = min(610 / frame.shape[1], 406 / frame.shape[0])
+        factor = min(960 / frame.shape[1], 430 / frame.shape[0])
         width, height = round(frame.shape[1] * factor), round(frame.shape[0] * factor)
-        x, y = 20 + (610 - width) // 2, 70 + (406 - height) // 2
+        x, y = 20 + (960 - width) // 2, 70 + (430 - height) // 2
         ordinary_view = ordinary[y:y + height, x:x + width]
         mirrored_view = mirrored[y:y + height, x:x + width]
         np.testing.assert_array_equal(mirrored_view, cv2.flip(ordinary_view, 1))
@@ -114,15 +117,15 @@ class PalmPreviewTests(unittest.TestCase):
         with patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
             self.render(image_input=True)
             photo_labels = [call.args[1] for call in draw_text.call_args_list]
-        self.assertTrue(any("M  Mirror" in label for label in camera_labels))
+        self.assertFalse(any("M  Mirror" in label for label in camera_labels))
         self.assertFalse(any("M  Mirror" in label for label in photo_labels))
 
     def test_empty_current_hand_list_is_labeled_as_no_hand(self):
         with patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
             self.render(geometry={"status": "invalid_landmarks"}, hands=[])
         labels = [call.args[1] for call in draw_text.call_args_list]
-        self.assertIn("No hand detected", labels)
-        self.assertNotIn("Hand detected", labels)
+        self.assertIn("Show whole hand", labels)
+        self.assertNotIn("No hand detected", labels)
 
     def test_proportional_frames_keep_display_skeleton_readable_and_aligned(self):
         hand = [SimpleNamespace(x=0.25 + (index % 5) * 0.08, y=0.12 + (index // 5) * 0.16)
@@ -168,24 +171,33 @@ class PalmPreviewTests(unittest.TestCase):
         geometry = self.focused_geometry()
         before_frame, before_corners = frame.copy(), corners.copy()
 
-        def first_corner(viewport):
+        def first_corner(viewport, show_details):
             with patch("palm_view.make_preview", side_effect=lambda image, *_args, **_kwargs: image.copy()) as make, \
                     patch("palm_view.cv2.line", wraps=cv2.line) as draw_line:
                 render_preview(
                     frame, hands, geometry, {**self.palm, "status": "ok", "corners": corners}, None,
                     "sample-user", "verifying", 0, 0, "Ready", viewport=viewport,
+                    show_details=show_details,
                 )
             self.assertIs(make.call_args.kwargs["measurements"], geometry)
             left, top, right, bottom = viewport if viewport is not None else (0, 0, frame.shape[1], frame.shape[0])
             view_width, view_height = right - left, bottom - top
-            factor = min(610 / view_width, 406 / view_height)
+            target_width, target_height = (610, 406) if show_details else (960, 430)
+            factor = min(target_width / view_width, target_height / view_height)
             size = (round(view_width * factor), round(view_height * factor))
             scaled = (corners[0] - (left, top)) * (size[0] / view_width, size[1] / view_height)
             expected = tuple(np.rint(scaled).astype(int))
             self.assertEqual(draw_line.call_args_list[0].args[1], expected)
 
-        first_corner(None)
-        first_corner(crop)
+        first_corner(None, True)
+        first_corner(crop, True)
+        # Simple view still crops source frames safely, while hiding the raw-ROI guide.
+        with patch("palm_view.make_preview", side_effect=lambda image, *_args, **_kwargs: image.copy()) as make:
+            render_preview(frame, hands, geometry, {**self.palm, "status": "ok", "corners": corners}, None,
+                           "sample-user", "verifying", 0, 0, "Ready", viewport=crop)
+        crop_width, crop_height = crop[2] - crop[0], crop[3] - crop[1]
+        display_height, display_width = make.call_args.args[0].shape[:2]
+        self.assertAlmostEqual(display_width / display_height, crop_width / crop_height, places=2)
         np.testing.assert_array_equal(frame, before_frame)
         np.testing.assert_array_equal(corners, before_corners)
         self.assertIs(hands[0], hand)
@@ -236,3 +248,135 @@ class PalmPreviewTests(unittest.TestCase):
                            "sample-user", "verifying", 0, 0, "Photo", image_input=True)
         labels = [call.args[1] for call in draw_text.call_args_list]
         self.assertFalse(any("F  Focus" in label for label in labels))
+
+    def test_default_is_simple_and_details_restores_experiment_controls(self):
+        scores = {"modes": {"fusion": {"accepted": True, "distance": 0.1, "threshold": 0.2}}}
+        user_id = "abcdefghijklmnopqrstuvwxyz123456"
+        with patch("palm_view._text", wraps=__import__("palm_view")._text) as simple_text:
+            render_preview(self.frame, [self.focused_hand()], self.focused_geometry(),
+                           {**self.palm, "status": "ok"}, scores, user_id, "verifying",
+                           0, 0, "Ready", actual="sample-user")
+        simple_labels = [call.args[1] for call in simple_text.call_args_list]
+        self.assertTrue(any("ACCEPT" in label for label in simple_labels))
+        self.assertIn(f"Profile: {user_id}", simple_labels)
+        profile_call = next(call for call in simple_text.call_args_list if call.args[1] == f"Profile: {user_id}")
+        profile_width = cv2.getTextSize(profile_call.args[1], cv2.FONT_HERSHEY_SIMPLEX, profile_call.args[4], 1)[0][0]
+        self.assertLessEqual(profile_call.args[2] + profile_width, 980)
+        self.assertTrue(any("D  Details" in label for label in simple_labels))
+        self.assertTrue(any("T  Record trial" in label for label in simple_labels))
+        self.assertFalse(any(label.startswith(("M  ", "F  ", "S  ")) for label in simple_labels))
+        self.assertFalse(any("threshold" in label.lower() or "distance" in label.lower() for label in simple_labels))
+        with patch("palm_view._text", wraps=__import__("palm_view")._text) as details_text:
+            render_preview(self.frame, [self.focused_hand()], self.focused_geometry(),
+                           {**self.palm, "status": "ok"}, scores, "sample-user", "verifying",
+                           0, 0, "Ready", actual="sample-user", show_details=True)
+        details_labels = [call.args[1] for call in details_text.call_args_list]
+        for control in ("M  Mirror", "F  Focus/full", "S  Screenshot", "T  Record trial"):
+            self.assertTrue(any(control in label for label in details_labels), control)
+
+    def test_simple_enrollment_has_ready_prompt_and_ten_sample_progress(self):
+        with patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
+            render_preview(self.frame, [self.focused_hand()], self.focused_geometry(),
+                           {**self.palm, "status": "ok"}, None, "sample-user", "enrolling",
+                           3, 10, "Ready. Press SPACE to save one personal reference image.")
+        labels = [call.args[1] for call in draw_text.call_args_list]
+        self.assertIn("Ready", labels)
+        self.assertTrue(any("3/10 saved" in label for label in labels))
+        self.assertTrue(any("SAVE SAMPLE [SPACE]" in label for label in labels))
+        self.assertFalse(any("px" in label or "Sharpness" in label or "Contrast" in label for label in labels))
+
+    def test_simple_mode_shows_action_failures_without_claiming_success(self):
+        failures = (
+            ("Screenshot could not be saved. Check the output folder.", "Screenshot failed"),
+            ("Sample not saved: duplicate_capture. Keep the palm clear and well lit.", "Sample not saved"),
+            ("Wait at least one second between samples or trials.", "Wait one second"),
+        )
+        scores = {"modes": {"fusion": {"accepted": True, "distance": 0.1, "threshold": 0.2}}}
+        for feedback, expected in failures:
+            with self.subTest(feedback=feedback), patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
+                render_preview(self.frame, [self.focused_hand()], self.focused_geometry(),
+                               {**self.palm, "status": "ok"}, scores, "sample-user", "verifying",
+                               0, 0, feedback, actual="sample-user")
+            labels = [call.args[1] for call in draw_text.call_args_list]
+            self.assertTrue(any(expected in label for label in labels))
+            if feedback.startswith("Screenshot could not"):
+                self.assertFalse(any(label == "Screenshot saved" for label in labels))
+
+    def test_display_verdict_waits_for_stability_without_changing_raw_scores(self):
+        scores = {"modes": {"fusion": {"accepted": True, "distance": 0.1, "threshold": 0.2}}}
+        raw_before = scores["modes"]["fusion"].copy()
+        metadata = {"state": "pending", "accepted": None, "instantaneous_accepted": True,
+                    "sample_count": 1, "elapsed_ms": 80}
+        metadata_before = metadata.copy()
+        with patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
+            self.render(scores, display_decision=metadata)
+        labels = [call.args[1] for call in draw_text.call_args_list]
+        self.assertIn("Hold steady", labels)
+        self.assertFalse(any(label in ("ACCEPT", "REJECT") for label in labels))
+        self.assertEqual(scores["modes"]["fusion"], raw_before)
+        self.assertEqual(metadata, metadata_before)
+
+        metadata.update(state="pending", accepted=None, instantaneous_accepted=False)
+        scores["modes"]["fusion"]["accepted"] = False
+        with patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
+            self.render(scores, display_decision=metadata)
+        labels = [call.args[1] for call in draw_text.call_args_list]
+        self.assertIn("Hold steady", labels)
+        self.assertFalse(any(label in ("ACCEPT", "REJECT") for label in labels))
+
+    def test_guarded_verdict_never_shows_generic_ready_prompt(self):
+        scores = {"modes": {"fusion": {"accepted": True, "distance": 0.1, "threshold": 0.2}}}
+        args = (self.frame, [self.focused_hand()], self.focused_geometry(),
+                {**self.palm, "status": "ok"}, scores, "sample-user", "verifying", 0, 0, "Ready")
+        guarded_states = (
+            {"state": "pending", "accepted": None, "instantaneous_accepted": True},
+            {"state": "unavailable", "accepted": None, "instantaneous_accepted": None},
+            {"state": "stable", "accepted": False, "instantaneous_accepted": False},
+        )
+        for display_decision in guarded_states:
+            with self.subTest(state=display_decision["state"]), \
+                    patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
+                render_preview(*args, display_decision=display_decision)
+            labels = [call.args[1] for call in draw_text.call_args_list]
+            self.assertNotIn("Ready", labels)
+            if display_decision["state"] in ("pending", "stable"):
+                self.assertIn("Hold steady", labels)
+
+    def test_stable_display_uses_consistent_decision_and_details_label_raw_values(self):
+        scores = {"modes": {"fusion": {"accepted": True, "distance": 0.1, "threshold": 0.2}}}
+        metadata = {"state": "stable", "accepted": True, "instantaneous_accepted": True}
+        with patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
+            self.render(scores, display_decision=metadata)
+        self.assertIn("ACCEPT", [call.args[1] for call in draw_text.call_args_list])
+        metadata.update(accepted=False, instantaneous_accepted=False)
+        scores["modes"]["fusion"]["accepted"] = False
+        with patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
+            self.render(scores, display_decision=metadata)
+        self.assertIn("REJECT", [call.args[1] for call in draw_text.call_args_list])
+
+        metadata.update(accepted=True, instantaneous_accepted=True)
+        with patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
+            self.render(scores, display_decision=metadata)
+        self.assertNotIn("ACCEPT", [call.args[1] for call in draw_text.call_args_list])
+
+        scores["modes"]["fusion"]["accepted"] = True
+        with patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
+            self.render(scores, show_details=True, display_decision=metadata)
+        labels = [call.args[1] for call in draw_text.call_args_list]
+        self.assertIn("ACCEPT", labels)
+        self.assertTrue(any(label.startswith("Instantaneous: distance 0.10000") and "threshold 0.20000" in label
+                            for label in labels))
+
+    def test_unavailable_display_has_no_cached_verdict_and_defaults_remain_unchanged(self):
+        scores = {"modes": {"fusion": {"accepted": True, "distance": 0.1, "threshold": 0.2}}}
+        unavailable = {"state": "unavailable", "accepted": None, "instantaneous_accepted": None}
+        with patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
+            self.render(scores, display_decision=unavailable, geometry={"status": "invalid_landmarks"},
+                        hands=[self.focused_hand()])
+        labels = [call.args[1] for call in draw_text.call_args_list]
+        self.assertNotIn("ACCEPT", labels)
+        self.assertNotIn("REJECT", labels)
+        self.assertIn("Hold steady", labels)
+        with patch("palm_view._text", wraps=__import__("palm_view")._text) as draw_text:
+            self.render(scores)
+        self.assertIn("ACCEPT", [call.args[1] for call in draw_text.call_args_list])

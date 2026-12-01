@@ -353,7 +353,106 @@ class PalmWorkflowTests(unittest.TestCase):
         self.assertEqual(session.add_sample.call_count, 1)
         self.assertEqual(preview.call_args_list[1].args[6], "remove_hand")
         self.assertEqual(preview.call_args_list[1].args[7], 1)
+        self.assertIn("Saved 1/10", preview.call_args_list[1].args[9])
+        self.assertIn("Remove your hand", preview.call_args_list[1].args[9])
         session.finalize.assert_not_called()
+
+    def test_trial_confirmation_remains_visible_during_removal_gate(self):
+        frame = self.frame.copy()
+        model = build_personal_model(
+            [{"geometry": self.geometry["features"], "palm": self.palm["features"]}], "demo", reference(),
+        )
+        scores = {"modes": {"fusion": {"accepted": True, "distance": 0.1, "threshold": 0.9}}}
+        matcher = Mock()
+        matcher.score_probe.return_value = scores
+        camera = Mock()
+        camera.isOpened.return_value = True
+        camera.read.return_value = (True, frame)
+        preview = Mock(return_value=frame.copy())
+        with patch("palm_demo.cv2.VideoCapture", return_value=camera), \
+                patch("palm_demo.cv2.namedWindow"), patch("palm_demo.cv2.resizeWindow"), patch("palm_demo.cv2.setMouseCallback"), \
+                patch("palm_demo.cv2.imshow"), patch("palm_demo.cv2.waitKey", side_effect=[ord("t"), -1, ord("q")]), \
+                patch("palm_demo.cv2.getWindowProperty", return_value=1), patch("palm_demo.cv2.destroyAllWindows"), \
+                patch("palm_demo.monotonic_ns", side_effect=[0, 8_000_000_000, 10_000_000_000]), \
+                patch("palm_demo.analyze", return_value=(self.geometry, self.palm, [object()])), \
+                patch("palm_demo.palm_preview", preview), patch("palm_demo.PreparedMatcher", return_value=matcher), \
+                patch("palm_demo.PalmTrialLog") as trial_log:
+            trial_log.return_value.record.return_value = {"status": "saved"}
+            trial_log.return_value.count = 1
+            run_camera(0, Mock(), "demo", reference(), model, actual="demo")
+        confirmation = preview.call_args_list[1].args[9]
+        self.assertIn("Trial 1 saved", confirmation)
+        self.assertIn("Remove your hand", confirmation)
+
+    def test_live_stability_resets_on_contrary_quality_multiple_and_absent_hand(self):
+        model = build_personal_model(
+            [{"geometry": self.geometry["features"], "palm": self.palm["features"]}], "demo", reference(),
+        )
+        good = (self.geometry, self.palm, [object()])
+        bad_geometry = ({**self.geometry, "status": "finger_out_of_frame"}, self.palm, [object()])
+        bad_palm = (self.geometry, {**self.palm, "status": "palm_low_contrast"}, [object()])
+        frames = ([good] * 4 + [good] * 3 + [bad_geometry] + [good] * 3
+                  + [bad_palm] + [good] * 3 + [(self.geometry, self.palm, [object(), object()])]
+                  + [good] * 3 + [(self.geometry, self.palm, [])] + [good] * 3)
+        raw = [{"modes": {"fusion": {"accepted": index != 3, "distance": 0.1, "threshold": 0.9}}}
+               for index in range(len(frames))]
+        camera = Mock()
+        camera.isOpened.return_value = True
+        camera.read.return_value = (True, self.frame)
+        matcher = Mock()
+        matcher.score_probe.side_effect = raw
+        with patch("palm_demo.cv2.VideoCapture", return_value=camera), \
+                patch("palm_demo.cv2.namedWindow"), patch("palm_demo.cv2.resizeWindow"), \
+                patch("palm_demo.cv2.setMouseCallback"), patch("palm_demo.cv2.imshow"), \
+                patch("palm_demo.cv2.waitKey", side_effect=[-1] * (len(frames) - 1) + [ord("q")]), \
+                patch("palm_demo.cv2.getWindowProperty", return_value=1), \
+                patch("palm_demo.cv2.destroyAllWindows"), \
+                patch("palm_demo.monotonic_ns", side_effect=[n * 125_000_000 for n in range(len(frames))]), \
+                patch("palm_demo.analyze", side_effect=frames), \
+                patch("palm_demo.palm_preview", return_value=self.frame) as preview, \
+                patch("palm_demo.PreparedMatcher", return_value=matcher):
+            run_camera(0, Mock(), "demo", reference(), model)
+        display = [call.kwargs["display_decision"] for call in preview.call_args_list]
+        self.assertTrue(display[2]["accepted"])
+        self.assertEqual(display[3]["state"], "pending")
+        for invalid in (7, 11, 15, 19):
+            self.assertEqual(display[invalid]["state"], "unavailable")
+            self.assertIsNone(display[invalid + 1]["accepted"])
+            self.assertIsNone(display[invalid + 2]["accepted"])
+            self.assertTrue(display[invalid + 3]["accepted"])
+        self.assertTrue(all(call.args[4] is score for call, score in zip(preview.call_args_list, raw)))
+
+    def test_pending_snapshot_has_display_metadata_but_trial_keeps_original_raw_scores(self):
+        model = build_personal_model(
+            [{"geometry": self.geometry["features"], "palm": self.palm["features"]}], "demo", reference(),
+        )
+        scores = {"modes": {"fusion": {"accepted": True, "distance": 0.1, "threshold": 0.9}}}
+        camera = Mock()
+        camera.isOpened.return_value = True
+        camera.read.return_value = (True, self.frame)
+        matcher = Mock()
+        matcher.score_probe.return_value = scores
+        with patch("palm_demo.cv2.VideoCapture", return_value=camera), \
+                patch("palm_demo.cv2.namedWindow"), patch("palm_demo.cv2.resizeWindow"), \
+                patch("palm_demo.cv2.setMouseCallback"), patch("palm_demo.cv2.imshow"), \
+                patch("palm_demo.cv2.waitKey", side_effect=[ord("s"), ord("t"), ord("q")]), \
+                patch("palm_demo.cv2.getWindowProperty", return_value=1), \
+                patch("palm_demo.cv2.destroyAllWindows"), \
+                patch("palm_demo.monotonic_ns", side_effect=[0, 125_000_000, 250_000_000]), \
+                patch("palm_demo.analyze", return_value=(self.geometry, self.palm, [object()])), \
+                patch("palm_demo.palm_preview", return_value=self.frame) as preview, \
+                patch("palm_demo.PreparedMatcher", return_value=matcher), \
+                patch("palm_demo.snapshot_feedback", return_value="Screenshot saved") as screenshot, \
+                patch("palm_demo.PalmTrialLog") as log:
+            log.return_value.record.return_value = {"status": "saved"}
+            run_camera(0, Mock(), "demo", reference(), model, actual="demo")
+        saved = screenshot.call_args.args[1]
+        self.assertIs(saved["modes"], scores["modes"])
+        self.assertEqual(saved["display_decision"], preview.call_args_list[0].kwargs["display_decision"])
+        self.assertEqual(saved["display_decision"]["state"], "pending")
+        self.assertNotIn("display_decision", scores)
+        self.assertIs(log.return_value.record.call_args.args[0], scores)
+        self.assertEqual(preview.call_args_list[2].kwargs["display_decision"]["state"], "unavailable")
 
 
 if __name__ == "__main__":

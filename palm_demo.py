@@ -11,6 +11,7 @@ import mediapipe as mp
 import numpy as np
 
 from enrollment import validate_user_id
+from decision_stability import DecisionStability
 from focus_view import FocusViewport
 from geometry import RATIO_COLUMNS
 from multimodal import PreparedMatcher, load_model, load_reference, score_probe
@@ -107,6 +108,7 @@ def run_camera(camera_index, detector, user_id, reference, model, captures_root=
         focus_view = FocusViewport()
         focus_enabled = True
         capture_clicked = False
+        stability = DecisionStability()
 
         def on_mouse(event, x, y, _flags, _userdata):
             nonlocal capture_clicked
@@ -136,14 +138,23 @@ def run_camera(camera_index, detector, user_id, reference, model, captures_root=
                     phase = "verifying"
                 feedback = "Show the right palm again when ready."
             scores = compare(geometry, palm, user_id, model, matcher) if model is not None and phase == "verifying" else None
+            fusion = scores.get("modes", {}).get("fusion", {}) if scores is not None else {}
+            usable = (phase == "verifying" and not waiting_removal and len(hands) == 1
+                      and geometry["status"] == palm["status"] == "ok")
+            display_decision = stability.update(
+                fusion.get("accepted"), timestamp, valid=usable,
+                context=(user_id, id(model)),
+            ) if model is not None else None
             guidance = live_guidance(geometry, palm, phase, waiting_removal, hands=hands)
             ready = geometry["status"] == palm["status"] == "ok" and not waiting_removal
-            displayed_feedback = feedback if ready and now < feedback_until_ns else guidance
+            show_action_confirmation = waiting_removal and feedback.startswith(("Saved ", "Trial ", "Trial saved"))
+            displayed_feedback = feedback if show_action_confirmation or (ready and now < feedback_until_ns) else guidance
             display_phase = "remove_hand" if waiting_removal else phase
             enrollment_target = samples if phase in ("enrolling", "remove_hand") else 0
             preview = palm_preview(frame, hands, geometry, palm, scores, user_id, display_phase,
                                    session.count if session else 0, enrollment_target, displayed_feedback, actual, distance_cm, scale,
-                                   show_details=show_details, mirror=mirror, viewport=viewport)
+                                   show_details=show_details, mirror=mirror, viewport=viewport,
+                                   display_decision=display_decision)
             cv2.imshow(WINDOW_NAME, preview)
             key = cv2.waitKey(1) & 0xFF
             if key in (27, ord("q"), ord("Q")) or cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1:
@@ -162,12 +173,13 @@ def run_camera(camera_index, detector, user_id, reference, model, captures_root=
             if key in (32, ord("s"), ord("S"), ord("t"), ord("T")):
                 feedback_until_ns = now + 2_000_000_000
             if key in (ord("s"), ord("S")) and scores is not None:
-                feedback = snapshot_feedback(preview, scores, model)
+                feedback = snapshot_feedback(preview, {**scores, "display_decision": display_decision}, model)
             trigger = (phase == "enrolling" and key == 32) or (phase == "verifying" and key in (ord("t"), ord("T")))
             if not trigger:
                 continue
             if waiting_removal:
-                feedback = "Remove your hand completely before the next sample or trial."
+                if not feedback.startswith(("Saved ", "Trial ", "Trial saved")):
+                    feedback = "Remove your hand completely before the next sample or trial."
                 continue
             if last_capture_ns is not None and now - last_capture_ns < 1_000_000_000:
                 feedback = "Wait at least one second between samples or trials."
@@ -184,6 +196,7 @@ def run_camera(camera_index, detector, user_id, reference, model, captures_root=
                     path = session.finalize()
                     model = load_model(path)
                     matcher = PreparedMatcher(model)
+                    stability.reset()
                     phase = "remove_hand"
                     print(f"Palm profile saved at {path}", flush=True)
             elif actual is None:
@@ -195,6 +208,7 @@ def run_camera(camera_index, detector, user_id, reference, model, captures_root=
                 update = log.record(scores, palm["quality"])
                 last_capture_ns = now
                 waiting_removal = geometry["status"] == "ok" or palm["status"] == "ok"
+                stability.reset()
                 feedback = f"Trial {log.count} saved. Remove your hand before the next attempt."
                 if update.get("export_error"):
                     feedback = "Trial saved. Report export pending. Close to retry."

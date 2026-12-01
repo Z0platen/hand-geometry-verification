@@ -39,7 +39,8 @@ def _photo(canvas, image, x, y, size):
     canvas[y:y + size, x:x + size] = cv2.cvtColor(square, cv2.COLOR_GRAY2BGR)
 
 
-def _camera(canvas, frame, hands, geometry, corners, mirror=False, viewport=None):
+def _camera(canvas, frame, hands, geometry, corners, mirror=False, viewport=None,
+            bounds=(20, 70, 630, 476), show_roi=True):
     height, width = frame.shape[:2]
     crop = validate_viewport(viewport, frame.shape, hands, corners) if viewport is not None else None
     if crop is None:
@@ -47,7 +48,9 @@ def _camera(canvas, frame, hands, geometry, corners, mirror=False, viewport=None
     else:
         left, top, right, bottom = crop
     view_width, view_height = right - left, bottom - top
-    factor = min(610 / view_width, 406 / view_height)
+    left_bound, top_bound, right_bound, bottom_bound = bounds
+    target_width, target_height = right_bound - left_bound, bottom_bound - top_bound
+    factor = min(target_width / view_width, target_height / view_height)
     size = (max(1, round(view_width * factor)), max(1, round(view_height * factor)))
     interpolation = cv2.INTER_AREA if factor < 1 else cv2.INTER_LINEAR
     display_frame = cv2.resize(frame[top:bottom, left:right].copy(), size, interpolation=interpolation)
@@ -63,7 +66,7 @@ def _camera(canvas, frame, hands, geometry, corners, mirror=False, viewport=None
         ]
     annotated = make_preview(display_frame, display_hands, measurements=geometry)
     view = annotated[:size[1], :size[0]]
-    if corners is not None:
+    if corners is not None and show_roi:
         points = (np.asarray(corners) - (left, top)) * (size[0] / view_width, size[1] / view_height)
         for index, point in enumerate(points):
             for neighbor in (points[index - 1], points[(index + 1) % len(points)]):
@@ -73,8 +76,8 @@ def _camera(canvas, frame, hands, geometry, corners, mirror=False, viewport=None
                 cv2.line(view, start, end, (209, 216, 219), 1, cv2.LINE_AA)
     if mirror:
         view = cv2.flip(view, 1)
-    x = 20 + (610 - size[0]) // 2
-    y = 70 + (406 - size[1]) // 2
+    x = left_bound + (target_width - size[0]) // 2
+    y = top_bound + (target_height - size[1]) // 2
     canvas[y:y + size[1], x:x + size[0]] = view
     return crop
 
@@ -155,9 +158,10 @@ def _palm_panel(canvas, frame, hands, geometry, palm, phase, actual, distance_cm
         _text(canvas, f"Measured distance  {distance_cm:g} cm", 673, 499, 0.47, MUTED)
 
 
-def _enrollment(canvas, geometry, palm, phase, count, target):
+def _enrollment(canvas, geometry, palm, phase, count, target, show_instruction=True):
     if phase == "remove_hand":
-        _text(canvas, "Remove your hand", 20, 581, 1.0, AMBER, 2)
+        if show_instruction:
+            _text(canvas, "Remove your hand", 20, 581, 1.0, AMBER, 2)
     else:
         ready = geometry["status"] == palm["status"] == "ok"
         left, top, right, bottom = SAVE_BUTTON_BOUNDS
@@ -171,18 +175,109 @@ def _enrollment(canvas, geometry, palm, phase, count, target):
             cv2.rectangle(canvas, (int(left), 615), (int(right) - 5, 625), color, -1)
 
 
-def _verification(canvas, scores, phase):
+def _verification(canvas, scores, phase, display_decision=None):
     decision = scores["modes"]["fusion"] if scores is not None else None
     if phase == "remove_hand":
         _text(canvas, "Remove your hand", 20, 581, 1.0, AMBER, 2)
-    elif decision is None or decision["accepted"] is None:
+    elif display_decision is not None and display_decision.get("state") == "pending":
+        _text(canvas, "Hold steady", 20, 581, 1.0, AMBER, 2)
+    elif display_decision is not None and display_decision.get("state") == "stable":
+        accepted = display_decision.get("accepted")
+        instantaneous = display_decision.get("instantaneous_accepted")
+        raw_accepted = decision.get("accepted") if decision is not None else None
+        if accepted is not None and accepted == instantaneous == raw_accepted:
+            _text(canvas, "ACCEPT" if accepted else "REJECT", 20, 585, 1.45,
+                  GREEN if accepted else RED, 2)
+        else:
+            _text(canvas, "Hold steady", 20, 581, 1.0, AMBER, 2)
+    elif display_decision is None and (decision is None or decision["accepted"] is None):
         _text(canvas, "Waiting for a usable hand image", 20, 581, 0.77, AMBER, 2)
-    else:
+    elif display_decision is None:
         accepted = decision["accepted"]
         _text(canvas, "ACCEPT" if accepted else "REJECT", 20, 585, 1.45,
               GREEN if accepted else RED, 2)
-        _text(canvas, f"Distance {decision['distance']:.5f}  /  Threshold {decision['threshold']:.5f}",
+    if decision is not None and decision.get("accepted") is not None:
+        _text(canvas, f"Instantaneous: distance {decision['distance']:.5f} / threshold {decision['threshold']:.5f}",
               257, 577, 0.55)
+
+
+def _display_guarded(scores, display_decision):
+    if display_decision is None:
+        return False
+    state = display_decision.get("state")
+    if state in ("pending", "unavailable"):
+        return True
+    if state == "stable":
+        decision = scores["modes"]["fusion"] if scores is not None else None
+        raw_accepted = decision.get("accepted") if decision is not None else None
+        accepted = display_decision.get("accepted")
+        return accepted is None or accepted != display_decision.get("instantaneous_accepted") or accepted != raw_accepted
+    return False
+
+
+def _simple_prompt(geometry, palm, scores, phase, hands, feedback, display_decision=None):
+    if phase == "remove_hand" and feedback.startswith(("Saved ", "Trial ", "Trial saved")):
+        return feedback, AMBER
+    if feedback.startswith("Screenshot saved"):
+        return "Screenshot saved", GREEN
+    if feedback.startswith("Screenshot could not"):
+        return "Screenshot failed · Check output folder", AMBER
+    if feedback.startswith("Sample not saved"):
+        return "Sample not saved · Adjust hand and lighting", AMBER
+    if feedback.startswith("Wait at least one second"):
+        return "Wait one second before trying again", AMBER
+    if phase == "remove_hand":
+        return "Remove your hand", AMBER
+    if hands is not None and not hands:
+        return "Show whole hand", AMBER
+    if hands is not None and len(hands) > 1:
+        return "Show one hand", AMBER
+    geometry_status = geometry.get("status")
+    geometry_prompts = {
+        "finger_out_of_frame": "Keep fingertips in frame",
+        "invalid_landmarks": "Hold steady",
+        "degenerate_palm": "Move closer",
+        "degenerate_finger": "Open fingers",
+    }
+    if geometry_status != "ok":
+        return geometry_prompts.get(geometry_status, "Show whole hand"), AMBER
+    palm_prompts = {
+        "palm_too_small": "Move closer",
+        "palm_low_contrast": "Use even lighting",
+        "palm_empty_texture": "Use even lighting",
+        "palm_out_of_frame": "Keep palm in frame",
+        "palm_degenerate_geometry": "Face palm to camera",
+        "palm_invalid_landmarks": "Hold steady",
+    }
+    if palm.get("status") != "ok":
+        return palm_prompts.get(palm.get("status"), "Reposition hand"), AMBER
+    if phase == "verifying" and scores is None:
+        return "Waiting for a usable hand image", AMBER
+    if _display_guarded(scores, display_decision):
+        return "", AMBER
+    return "Ready", GREEN
+
+
+def _simple_result(canvas, scores, phase, display_decision=None):
+    decision = scores["modes"]["fusion"] if scores is not None else None
+    if phase == "remove_hand":
+        return
+    if display_decision is not None:
+        state = display_decision.get("state")
+        if state == "pending":
+            _text(canvas, "Hold steady", 20, 558, 0.82, AMBER, 2)
+        elif state == "stable" and display_decision.get("accepted") is not None:
+            accepted = display_decision["accepted"]
+            raw_accepted = decision.get("accepted") if decision is not None else None
+            if accepted == display_decision.get("instantaneous_accepted") == raw_accepted:
+                _text(canvas, "ACCEPT" if accepted else "REJECT", 20, 558, 1.25,
+                      GREEN if accepted else RED, 2)
+            else:
+                _text(canvas, "Hold steady", 20, 558, 0.82, AMBER, 2)
+    elif decision is not None and decision["accepted"] is not None:
+        accepted = decision["accepted"]
+        _text(canvas, "ACCEPT" if accepted else "REJECT", 20, 558, 1.25,
+              GREEN if accepted else RED, 2)
 
 
 def _feedback(canvas, feedback):
@@ -201,38 +296,64 @@ def _feedback(canvas, feedback):
 
 def render_preview(frame, hands, geometry, palm, scores, user_id, phase, count, target, feedback,
                    actual=None, distance_cm=None, scale=1.0, image_input=False,
-                   show_details=False, mirror=False, viewport=None):
+                   show_details=False, mirror=False, viewport=None, display_decision=None):
+    if image_input:
+        display_decision = None
     canvas = np.full((730, 1000, 3), (29, 26, 24), dtype=np.uint8)
     enrolling = phase == "enrolling" or (phase == "remove_hand" and target > 0)
     title = "Register your hand" if enrolling else "Combined hand verification"
     _text(canvas, title, 20, 38, 0.87, weight=2)
-    _text(canvas, f"User  {user_id}", 650, 30, 0.49, MUTED)
-    if enrolling:
-        _text(canvas, f"{count} of {target} samples saved", 650, 54, 0.55)
-    cv2.rectangle(canvas, (20, 70), (629, 475), (18, 16, 14), -1)
+    if show_details:
+        _text(canvas, f"User  {user_id}", 650, 30, 0.49, MUTED)
+        if enrolling:
+            _text(canvas, f"{count} of {target} samples saved", 650, 54, 0.55)
+        camera_bounds = (20, 70, 630, 476)
+    else:
+        profile_label = f"Profile: {user_id}"
+        profile_width = cv2.getTextSize(profile_label, FONT, 0.49, 1)[0][0]
+        _text(canvas, profile_label, max(20, 980 - profile_width), 38, 0.49, MUTED)
+        camera_bounds = (20, 70, 980, 500)
+    cv2.rectangle(canvas, (camera_bounds[0], camera_bounds[1]),
+                  (camera_bounds[2] - 1, camera_bounds[3] - 1), (18, 16, 14), -1)
     display_mirror = bool(mirror and not image_input)
     display_viewport = _camera(
         canvas, frame, hands, geometry, palm.get("corners"), mirror=display_mirror,
-        viewport=None if image_input else viewport,
+        viewport=None if image_input else viewport, bounds=camera_bounds,
+        show_roi=show_details,
     )
-    _palm_panel(canvas, frame, hands, geometry, palm, phase, actual, distance_cm, scale, show_details)
-    if not image_input:
-        _text(canvas, _tracking_label(hands), 20, 505, 0.48, MUTED)
-        _text(canvas, "Hand focus" if display_viewport is not None else "Full view", 270, 505, 0.48, MUTED)
-        _text(canvas, "Mirrored view" if display_mirror else "Original view", 465, 505, 0.48, MUTED)
+    if show_details:
+        _palm_panel(canvas, frame, hands, geometry, palm, phase, actual, distance_cm, scale, True)
+        if not image_input:
+            _text(canvas, _tracking_label(hands), 20, 505, 0.48, MUTED)
+            _text(canvas, "Hand focus" if display_viewport is not None else "Full view", 270, 505, 0.48, MUTED)
+            _text(canvas, "Mirrored view" if display_mirror else "Original view", 465, 505, 0.48, MUTED)
     controls = ["D  Details", "Q / Esc  Close"]
     if enrolling:
-        _enrollment(canvas, geometry, palm, phase, count, target)
-        controls.insert(0, "Space / Click  Save sample")
+        _enrollment(canvas, geometry, palm, phase, count, target, show_instruction=show_details)
+        if not show_details:
+            prompt, prompt_color = _simple_prompt(geometry, palm, scores, phase, hands, feedback)
+            _text(canvas, prompt[:100], 20, 529, 0.58, prompt_color, 2)
+            _text(canvas, f"{count}/{target} saved  ·  Save sample with SPACE or the button", 20, 655, 0.5, MUTED)
+        else:
+            controls.insert(0, "Space / Click  Save sample")
     else:
-        _verification(canvas, scores, phase)
-        controls.insert(0, "S  Screenshot")
-        if actual is not None and not image_input:
-            controls.insert(0, "T  Record trial")
-    if not image_input:
+        if show_details:
+            _verification(canvas, scores, phase, display_decision)
+            controls.insert(0, "S  Screenshot")
+            if actual is not None and not image_input:
+                controls.insert(0, "T  Record trial")
+        else:
+            _simple_result(canvas, scores, phase, display_decision)
+            prompt, prompt_color = _simple_prompt(
+                geometry, palm, scores, phase, hands, feedback, display_decision)
+            _text(canvas, prompt, 270, 558, 0.58, prompt_color, 2)
+            if actual is not None and not image_input:
+                controls.insert(0, "T  Record trial")
+    if show_details and not image_input:
         controls.insert(0, "M  Mirror")
         controls.insert(1, "F  Focus/full")
-    _feedback(canvas, feedback)
+    if show_details:
+        _feedback(canvas, feedback)
     cv2.line(canvas, (20, 695), (979, 695), PANEL, 1)
     _text(canvas, "    |    ".join(controls), 20, 717, 0.48, MUTED)
     return canvas

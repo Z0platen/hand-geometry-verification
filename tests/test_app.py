@@ -168,7 +168,7 @@ class LauncherTests(unittest.TestCase):
         launcher.selected.get.return_value = "claimed"
         launcher.new_user = Mock()
         launcher.new_user.get.return_value = "different_person"
-        launcher.profiles = {"claimed": Mock(user_id="claimed")}
+        launcher.profiles = {"claimed": Mock(user_id="claimed", palm_model_path=Path("model.json"))}
         launcher.launch = Mock()
         launcher.live()
         launcher.launch.assert_called_once_with("live", "Webcam verification", "claimed")
@@ -181,22 +181,132 @@ class LauncherTests(unittest.TestCase):
         launcher = Launcher.__new__(Launcher)
         launcher.selected = Mock()
         launcher.selected.get.return_value = "legacy"
+        launcher.window = Mock()
         launcher.profiles = {"legacy": Mock(user_id="legacy", palm_model_path=None)}
         self.assertEqual(launcher.selected_user(), "legacy")
-        with self.assertRaisesRegex(ValueError, "Update this profile under Enroll"):
+        with self.assertRaisesRegex(ValueError, "Update this profile under More"):
             launcher.selected_user(require_enrollment=True)
 
-    def test_update_selected_profile_prefills_same_user_without_enrolling(self):
+    def test_live_cannot_start_from_a_legacy_geometry_profile(self):
+        launcher = Launcher.__new__(Launcher)
+        launcher.selected = Mock()
+        launcher.selected.get.return_value = "legacy"
+        launcher.window = Mock()
+        launcher.profiles = {"legacy": Mock(user_id="legacy", palm_model_path=None)}
+        launcher.launch = Mock()
+        with patch("app.messagebox.showerror") as showerror:
+            launcher.live()
+        launcher.launch.assert_not_called()
+        self.assertIn("Update this profile under More", showerror.call_args.args[1])
+
+    def test_update_selected_profile_prefills_same_user_and_opens_explicit_dialog(self):
         launcher = Launcher.__new__(Launcher)
         launcher.selected = Mock()
         launcher.selected.get.return_value = "existing_user"
         launcher.new_user = Mock()
-        launcher.tabs = Mock()
-        launcher.enroll_tab = object()
+        launcher.open_add_person = Mock()
         launcher.profiles = {"existing_user": Mock(user_id="existing_user")}
         launcher.prepare_update()
         launcher.new_user.set.assert_called_once_with("existing_user")
-        launcher.tabs.select.assert_called_once_with(launcher.enroll_tab)
+        launcher.open_add_person.assert_called_once_with(reset_id=False)
+
+    def test_refresh_autoselects_only_profile_and_preserves_or_clears_other_selection(self):
+        class Variable:
+            def __init__(self, value=""):
+                self.value = value
+            def get(self):
+                return self.value
+            def set(self, value):
+                self.value = value
+
+        class Picker:
+            def __setitem__(self, key, value):
+                pass
+
+        launcher = Launcher.__new__(Launcher)
+        launcher.selected = Variable()
+        launcher.profile_pickers = [Picker()]
+        launcher.update_summary = Mock()
+        one = Mock(user_id="one")
+        two = Mock(user_id="two")
+        with patch("app.list_profiles", return_value=[one]):
+            launcher.refresh()
+        self.assertEqual(launcher.selected.get(), "one")
+        with patch("app.list_profiles", return_value=[one, two]):
+            launcher.refresh()
+        self.assertEqual(launcher.selected.get(), "one")
+        launcher.selected.set("missing")
+        with patch("app.list_profiles", return_value=[one, two]):
+            launcher.refresh()
+        self.assertEqual(launcher.selected.get(), "")
+
+    def test_primary_start_and_secondary_actions_follow_profile_prerequisites(self):
+        class Variable:
+            def __init__(self, value=""):
+                self.value = value
+            def get(self):
+                return self.value
+
+        class Widget:
+            def __init__(self):
+                self.options = {}
+            def configure(self, **kwargs):
+                self.options.update(kwargs)
+
+        launcher = Launcher.__new__(Launcher)
+        launcher.selected = Variable("legacy")
+        launcher.profiles = {"legacy": Mock(user_id="legacy", palm_model_path=None)}
+        launcher.is_busy = False
+        launcher.profile_pickers = [Widget()]
+        launcher.home_controls = {key: Widget() for key in ("start", "add", "more")}
+        photo = Widget()
+        update = Widget()
+        results = Widget()
+        launcher.more_controls = [photo, update, results]
+        launcher.more_requirements = {photo: "ready", update: "selected", results: None}
+        launcher.add_controls = [Widget()]
+        launcher._update_control_states()
+        self.assertEqual(launcher.home_controls["start"].options["state"], "disabled")
+        self.assertEqual(photo.options["state"], "disabled")
+        self.assertEqual(update.options["state"], "normal")
+        self.assertEqual(results.options["state"], "normal")
+        launcher.is_busy = True
+        launcher._update_control_states()
+        self.assertTrue(all(widget.options["state"] == "disabled" for widget in launcher.more_controls + launcher.add_controls))
+
+    def test_secondary_window_is_centered_and_clamped_on_screen(self):
+        import tkinter as tk
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"Tk display unavailable: {error}")
+        self.addCleanup(root.destroy)
+        root.geometry("620x400+0+0")
+        root.update_idletasks()
+        launcher = Launcher.__new__(Launcher)
+        launcher.window = root
+        dialog = launcher._dialog(None, "More options", width=560, height=540)
+        self.addCleanup(dialog.destroy)
+        root.update()
+        dialog.update_idletasks()
+        self.assertGreaterEqual(dialog.winfo_rootx(), 0)
+        self.assertGreaterEqual(dialog.winfo_rooty(), 0)
+        dialog.destroy()
+
+        screen_width = root.winfo_screenwidth()
+        screen_height = root.winfo_screenheight()
+        root.geometry(f"620x400+{screen_width - 620}+{screen_height - 400}")
+        root.update()
+        dialog = launcher._dialog(None, "More options", width=560, height=540)
+        self.addCleanup(dialog.destroy)
+        root.update()
+        dialog.update_idletasks()
+        inset_x = max(0, dialog.winfo_rootx() - dialog.winfo_x())
+        inset_y = max(0, dialog.winfo_rooty() - dialog.winfo_y())
+        self.assertGreaterEqual(dialog.winfo_x(), 0)
+        self.assertGreaterEqual(dialog.winfo_y(), 0)
+        self.assertLessEqual(dialog.winfo_x() + dialog.winfo_width() + 2 * inset_x, screen_width)
+        self.assertLessEqual(dialog.winfo_y() + dialog.winfo_height() + 2 * inset_y, screen_height)
 
     def test_view_results_does_not_require_a_selected_profile(self):
         launcher = Launcher.__new__(Launcher)
